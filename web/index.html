@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#09745e"><title>商机雷达 · 今日机会榜</title>
+<link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script>
+</head>
+<body>
+<aside>
+  <div class="brand"><img src="/logo.svg" alt="">商机雷达</div>
+  <div class="nav-label">工作台</div>
+  <nav id="navigation"></nav>
+  <div class="nav-label">管理</div>
+  <nav id="admin"></nav>
+  <div class="bottom">
+    <div id="library"></div>
+    <div class="local"><span></span>本机运行<i></i>SQLite</div>
+  </div>
+</aside>
+<main>
+  <header>
+    <div><div class="titleline"><h1>今日机会榜</h1><button id="switch" data-action="library"></button></div>
+    <div id="today"></div></div>
+    <div class="actions" id="actions"></div>
+  </header>
+  <section id="metrics"></section>
+  <section id="list">
+    <div class="toolbar">
+      <div id="categories"></div>
+      <div class="search-group">
+        <label class="search"><span id="searchIcon"></span><input id="search" type="search" placeholder="搜索标题、内容或备注" aria-label="搜索机会"></label>
+        <button id="filter" data-action="filter"></button>
+        <select id="sort" aria-label="排序">
+          <option value="score">评分优先</option><option value="published">最新发布</option><option value="added">最新入库</option>
+          <option value="heat">热度优先</option><option value="follow">最近跟进日</option><option value="net">净收益优先</option>
+        </select>
+      </div>
+    </div>
+    <div id="filters" hidden></div>
+    <div id="results" aria-live="polite"><div class="empty">正在读取本机数据…</div></div>
+    <div id="pages"></div>
+  </section>
+  <section id="report" hidden></section>
+</main>
+<dialog id="modal"><div id="content"></div></dialog>
+<div role="status" id="toast" hidden></div>
+</body></html>
