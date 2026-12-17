@@ -1,4 +1,6 @@
-# 商机雷达
+# 商机雷达 OpportunityRadar
+
+[正式版本](https://github.com/agtaguero/OpportunityRadar/releases) · [更新日志](CHANGELOG.md) · [开发指南](docs/DEVELOPMENT.md) · [路线图](docs/ROADMAP.md) · [CI](https://github.com/agtaguero/OpportunityRadar/actions/workflows/ci.yml)
 
 在 Linux 本机汇总公开需求、招标公告、开源项目反馈与行业动态。每天打开榜单，可以核实原文、记录跟进、对比不同来源实际带来的收入和投入。无需注册、密钥或在线模型。
 
@@ -10,8 +12,9 @@
 
 需要 Python 3.10 或更高版本、标准库 sqlite3，以及支持原生 dialog 的现代浏览器。应用无第三方运行依赖，网页资源在本地。
 
+可以克隆 `https://github.com/agtaguero/OpportunityRadar.git`，或从 [Releases](https://github.com/agtaguero/OpportunityRadar/releases) 下载同一版本的 `OpportunityRadar-1.0.0-source.zip` 和 `SHA256SUMS`。在下载目录执行 `sha256sum -c SHA256SUMS`，校验通过后解压。以下命令在包含 `run.sh` 的目录中执行。
+
 ```bash
-cd radar
 python3 -c "import sqlite3, sys; print(sys.version, sqlite3.sqlite_version)"
 chmod +x run.sh
 ./run.sh
@@ -95,7 +98,7 @@ chmod +x run.sh
 
 社区搜索词默认为 `automation`，采集时会发给所选社区。关注词、导入数据、跟进和金额保存在本地。两个中文来源按最新列表采集，关键词仅影响本地排序。每个来源一次最多 25 条，无历史全量回补。未提供热度的页面按 0 计算。只在主动采集或调用 refresh 命令时联网，浏览器定时读取本地库。
 
-网络、接口限流或来源改版可能导致某个来源失败。结果和最近采集记录逐项显示，其他成功的来源仍会保存。实际验证时 Hacker News、中国政府采购网和 IT之家各读到 25 条，GitHub 请求超时，重试返回 HTTP 502，已用固定样本测试其解析流程。
+网络、接口限流或来源改版可能导致某个来源失败。结果和最近采集记录逐项显示，其他成功的来源仍会保存。离线测试使用固定样本验证解析逻辑，实时可用性请查看本机的最近采集记录。
 
 社区发帖和新闻可能仅反映话题兴趣。采购资格、截止日期和付费意向均需回到原文验证。自用或对外提供软件时请遵守各站条款，确认采集频率、内容存储和商业再分发权限。此版本适合单用户本地运行，数据库未加密，未配置多租户、登录和公网访问控制。
 
@@ -180,3 +183,7 @@ python3 -B -m unittest discover -s tests -v
 28 个离线测试覆盖解析、评分、去重、事务、金额、跟进、筛选、来源故障、订阅、预算、日报、回收站、旧库迁移、备份恢复和 CLI。可选浏览器回归测试需安装 Python Playwright 并提供 Chromium，在项目根执行 `CHROMIUM=/usr/bin/chromium python3 -B tests/browser_smoke.py`，测试使用临时数据库和随机回环端口。
 
 `app.py` 提供 HTTP 与 CLI 入口，`store.py` 负责 SQLite、导入导出和汇总，`signals.py` 负责来源、分类和评分，`watches.py` 提供订阅、预算与日报，`web/` 为本地前端。当前查询会在内存中逐条评分，适合个人规模的数据集。
+
+## 项目维护
+
+[开发指南](docs/DEVELOPMENT.md) · [路线图](docs/ROADMAP.md) · [贡献流程](CONTRIBUTING.md) · [安全反馈](SECURITY.md) · [发布流程](docs/RELEASING.md) · [更新日志](CHANGELOG.md)
