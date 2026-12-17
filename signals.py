@@ -27,7 +27,7 @@ PAIN = ("手动", "耗时", "花费", "低效", "麻烦", "出错", "遗漏", "�
 RECURRING = ("每天", "每周", "每月", "每日", "每次", "经常", "daily", "weekly", "every day", "every time",
              "every week", "per month", "repeatedly")
 RULES = [
-    ("付费意愿", 30, "出现预算、采购或愿意付费等用语加 20 分，出现明确货币金额再加 10 分。"),
+    ("付费意愿", 30, "出现预算、采购或愿意付费等用语加 20 分，出现明确货币金额再加 10 分。已填报正数预算直接得 30 分。"),
     ("需求强度", 25, "求助或明确需求加 10 分，描述痛点加 10 分，存在重复场景加 5 分。"),
     ("社区热度", 20, "按 4 × log₂(1 + 热度) 四舍五入，最高 20 分。热度取点赞数与评论数之和。"),
     ("时间新鲜度", 15, "发布不满 3 天得 15 分，3–6 天得 10 分，7–29 天得 5 分，其余 0 分。"),
@@ -50,9 +50,11 @@ def score(item, keywords, at=None):
     pay, need, pain, often, focus = hits
     amount = MONEY.search(body)
     payment = (20 if pay else 0) + (10 if amount else 0)
+    if item.get("budget"):
+        payment = 30
     urgency = (10 if need else 0) + (10 if pain else 0) + (5 if often else 0)
     details = [
-        (payment, "、".join(pay[:2] + (["含金额"] if amount else [])) or "未发现付费信号"),
+        (payment, "已填报预算" if item.get("budget") else "、".join(pay[:2] + (["含金额"] if amount else [])) or "未发现付费信号"),
         (urgency, "、".join(need[:1] + pain[:1] + often[:1]) or "未命中需求特征"),
         (min(20, round(4 * math.log2(1 + heat))), f"热度 {heat}"),
         (15 if age < 3 else 10 if age < 7 else 5 if age < 30 else 0, f"发布于 {max(0, age)} 天前"),

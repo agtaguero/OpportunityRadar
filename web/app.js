@@ -1,6 +1,7 @@
 "use strict";
 const $=selector=>document.querySelector(selector);
 const icons={
+  ...extraIcons,
   grid:"M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
   star:"m12 2 3.05 6.45 7.13.94-5.17 4.99 1.3 7.07L12 18l-6.31 3.45 1.3-7.07-5.17-4.99 7.13-.94Z",
   track:"M7 5H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 3h8v4H8zM8 14l3 3 5-6",
@@ -41,8 +42,12 @@ ${[18,35,52,69,86].map(r=>`<circle cx="90" cy="90" r="${r}"/>`).join('')}
 ${[[90,90],[53,66],[73,123],[111,49],[124,111]].map(([x,y])=>`<circle cx="${x}" cy="${y}" r="7" fill="#9bf8b7" opacity=".2"/><circle cx="${x}" cy="${y}" r="3" fill="#afffb4"/>`).join('')}
 </svg>`;
 let data, params={demo:'auto',view:'all'}, report=false, seq=0, timer, searchDelay, refreshing=false;
-const titles={all:'今日机会榜',fav:'我的收藏',active:'跟进清单',report:'收益复盘',high:'高分机会',due:'到期跟进',won:'已成交',paid:'付费信号'};
+const titles={watch:'监控订阅',trash:'回收站',all:'今日机会榜',fav:'我的收藏',active:'跟进清单',report:'收益复盘',high:'高分机会',due:'到期跟进',won:'已成交',paid:'付费信号'};
 const modal=$('#modal');
+try{
+  const library=localStorage.getItem('radar-library');
+  if(['0','1'].includes(library))params.demo=library;
+}catch{}
 function toast(text){
   $('#toast').textContent=text;
   $('#toast').hidden=false;
@@ -57,16 +62,26 @@ async function api(url,obj){
 }
 async function load(){
   const id=++seq;
-  const out=await api('radar?'+new URLSearchParams(params));
+  let out;
+  try{
+    out=await api('radar?'+new URLSearchParams(params));
+  }catch(err){
+    if(id===seq&&params.watch&&params.watch!=='active'&&err.message.includes('订阅不存在')){
+      reset('watch');return load();
+    }
+    throw err;
+  }
   if(id!==seq)return;
   data=out;
   params.demo=data.demo?'1':'0';
   params.page=data.page;
+  try{if(data.real||data.subscriptions.length||!data.demo)localStorage.setItem('radar-library',params.demo);}catch{}
   render();
 }
 function reset(view='all'){
   clearTimeout(searchDelay);
   params={demo:params.demo,view,sort:view==='active'||view==='due'?'follow':'score'};
+  if(view==='watch')params.watch='active';
   report=view==='report';
   if(report)params.view='all';
   $('#filters').hidden=true;
@@ -76,8 +91,8 @@ function render(){
   const {totals:t,demo}=data;
   const active=report?'report':params.view;
   const nav=(id,label,ico,count='')=>`<button data-view="${id}" title="${label}" class="${id===active?'selected':''}">${icon(ico,19)}${label}${count!==''?`<small>${count}</small>`:''}</button>`;
-  $('#navigation').innerHTML=nav('all','机会发现','grid',t.count)+nav('fav','我的收藏','star')+nav('active','跟进清单','track',t.active||'')+nav('report','收益复盘','report');
-  $('#admin').innerHTML=button('feeds','数据来源','source')+button('rules','评分规则','adjust');
+  $('#navigation').innerHTML=nav('all','机会发现','grid',t.count)+nav('watch','监控订阅','bell',data.unread||'')+nav('fav','我的收藏','star')+nav('active','跟进清单','track',t.active||'')+nav('report','收益复盘','report');
+  $('#admin').innerHTML=button('feeds','数据来源','source')+button('rules','评分规则','adjust')+button('management','数据管理','tray')+button('more','管理','adjust','mobile');
   $('#library').innerHTML=`<b>${icon('layers',16)}${demo?'演示数据库':'正式数据库'}</b>${demo?'当前展示虚构样例，跟进与收益独立保存。':'数据仅保存在本机。可定期导出备份。'}<br><button data-action="library">切换数据库 ${icon('arrow',14)}</button>`;
   $('h1').textContent=titles[active];
   document.title='商机雷达 · '+titles[active];
@@ -85,7 +100,10 @@ function render(){
   $('#switch').innerHTML=(demo?'演示数据':'正式数据')+icon('down',13);
   const date=new Date(data.today+'T12:00:00');
   $('#today').textContent=date.toLocaleDateString('zh-CN',{year:'numeric',month:'long',day:'numeric',weekday:'long'})+' · 共 '+t.count+' 条机会';
-  $('#actions').innerHTML=button('import','导入','upload')+button('export','导出','download')+
+  $('#actions').innerHTML=active==='watch'?
+    button('export','导出','download')+button('brief','生成日报','daily')+button('new-watch','新建订阅','plus','primary'):
+    active==='trash'?button('all','返回机会榜','grid')+button('management','数据管理','tray'):
+    button('brief','日报','daily','desktop-brief')+button('import','导入','upload')+button('export','导出','download')+
     (refreshing?`<button disabled class="primary">${icon('refresh',17,'spin')}采集中</button>`:button('refresh','立即采集','refresh','primary'));
   const metric=(view,ico,title,value,hint,hero=false)=>`<button data-view="${view}" class="metric ${hero?'hero':''}">
     ${hero?radar:''}<span class="cardhead">${hero?icon(ico,17):''}${title}${hero?'':`<span class="tile">${icon(ico)}</span>`}</span>
@@ -98,7 +116,9 @@ function render(){
     metric('active','track','跟进中',t.active,`${t.due} 条已到跟进日`)+metric('report','money','累计净收益',yuan(t.revenue-t.cost),'查看收益复盘 →');
   $('#list').hidden=report;
   $('#report').hidden=!report;
+  renderWorkbench(active);
   if(report)return renderReport();
+  if($('#list').hidden)return;
   $('#categories').innerHTML=['',...data.categories].map(c=>`<button data-category="${c}" class="${(params.category||'')===c?'on':''}">${c||'全部'}</button>`).join('');
   const filters=[
     ['source',Object.keys(data.sources),'全部来源'],['stage',Object.keys(data.stages),'全部阶段'],
@@ -111,7 +131,7 @@ function render(){
   $('#filter').className=count||!$('#filters').hidden?'active':'';
   $('#filters').innerHTML=filters.map(([k,items,label])=>`<select aria-label="${label}" data-key="${k}">${options(items,params[k],label)}</select>`).join('')+button('clear','清空筛选','','plain');
   $('#sort').value=params.sort||'score';
-  $('#results').innerHTML=data.rows.length?data.rows.map(row).join(''):
+  $('#results').innerHTML=data.rows.length?data.rows.map(active==='trash'?trashRow:row).join(''):extraEmpty()||
     `<div class="empty">${icon('search',32)}<h3>${t.count?'没有符合条件的机会':'正式库还没有数据'}</h3>
       ${t.count?'可以切换视图，或放宽筛选条件。':'从公开来源采集，或导入现有的 CSV / JSON 文件。'}<br>
       ${t.count?button('all','查看全部机会','grid'):button('import','导入线索','upload')}</div>`;
@@ -125,13 +145,14 @@ function row(x){
   return `<article class="row" data-id="${x.id}">
     <div class="ring" title="综合评分 ${x.score}" style="--value:${x.score}%;--accent:${x.score>=70?'#0b9272':x.score>=50?'#c48c2f':'#8092a0'}"><b>${x.score}</b></div>
     <div class="description"><div class="row-heading">
-      <button data-action="detail">${esc(x.title)}</button>
-      ${x.paid?`<span class="tag">${icon('money',12)}付费信号</span>`:''}</div>
+      ${unreadHere(x)?'<span class="unread-dot" title="未读"></span>':''}<button data-action="detail">${esc(x.title)}</button>
+      ${budgetTag(x)}</div>
       <p>${esc(x.description||'点击查看来源与分析')}</p>
       <div class="meta"><span class="category c${data.categories.indexOf(x.category)}">${x.category}</span><span class="source">${esc(x.source)}</span>
         <i></i><span title="${esc(x.published)}">${humanTime(x.published)}</span>
         <span class="heat">${icon('heat',14)}${x.heat}</span><i></i>
         <span class="competition ${level==='低'?'low':level==='高'?'high':''}">竞争${level==='待核实'?'待核实':' · '+level}</span>
+        ${params.view==='watch'?`<span class="green">${matchingNames(x).slice(0,2).join('、')}</span>`:''}
         ${x.follow_date?`<span class="${x.due?'danger':''}">跟进 ${x.follow_date}</span>`:''}
         ${x.stage!=='待评估'?`<span class="mobile">${x.stage}</span>`:''}
       </div>
@@ -161,7 +182,10 @@ function detail(x){
     `<input type="hidden" name="id" value="${x.id}">
     <div class="stack"><h2>${esc(x.title)}</h2><div class="meta">${esc(x.source)} · ${dateText(x.published)} · ${x.category}
     ${x.url?`<a target="_blank" rel="noopener noreferrer" href="${esc(x.url)}">查看原文 ${icon('link',13)}</a>`:''}</div>
-    <p>${esc(x.description||'暂无详细描述')}</p></div>
+    <p>${esc(x.description||'暂无详细描述')}</p>
+    <div class="hint"><b>预算</b>　${x.budget_estimate===null?'待核实':yuan(x.budget_estimate)} · ${esc(x.budget_hint)}</div>
+    ${x.matched.length?`<div class="hint"><b>命中订阅</b>　${matchingNames(x).join('、')}</div>`:''}</div>
+    ${editPanel(x)}
     <div class="breakdown"><div class="pair"><h3>评分依据</h3><strong class="green">${x.score} / 100</strong></div>
     ${x.breakdown.map(([n,hint],i)=>{
       const [key,max]=data.rules[i];
@@ -209,12 +233,14 @@ function inputDialog(){
     <label class="field">标题<input name="title" type="text" maxlength="300" placeholder="简述一项需求"></label>
     <label class="field">描述<textarea name="description" maxlength="4000" placeholder="填写痛点、预算、使用频率"></textarea></label>
     <div class="grid"><label class="field">来源<input name="source" maxlength="80" placeholder="客户访谈"></label><label class="field">分类<select name="category">${options(data.categories,'','自动识别')}</select></label></div>
+    <label class="field">预算（人民币元）<input name="budget" type="number" min="0" step="0.01" max="999999999999" placeholder="选填，留空从文本识别"></label>
     <label class="field">来源链接<input name="url" type="url" maxlength="2048" placeholder="https://"></label></div>`,'导入正式库');
 }
 function exportDialog(){
   const makeLink=(fmt)=>`<a class="btn" href="/api/export?${esc(new URLSearchParams({...params,format:fmt}))}" download>${icon('download')}下载 ${fmt.toUpperCase()}</a>`;
   openDialog('export','导出机会',`<div>导出${data.demo?'演示':'正式'}库当前筛选范围内的全部 ${data.matches} 条记录，包含备注与金额。</div>
     <div class="grid">${makeLink('csv')}${makeLink('json')}</div>
+    ${button('brief','生成中文商机日报','daily')}
     <p class="hint">CSV 适合表格查看，JSON 可保存完整文本。请妥善保管本地文件。</p>`);
 }
 function library(){
@@ -239,11 +265,13 @@ async function refresh(){
 }
 async function runAction(event){
   const target=event.target.closest('button,article');
-  if(!target)return;
+  if(!target||(target.type==="submit"&&target.form))return;
   const info=target.dataset;
   const row=target.closest('article');
   const item=row&&data.rows.find(x=>x.id===Number(row.dataset.id));
+  if(info.action&&extraActions[info.action])return extraActions[info.action](info,item,target);
   if(info.view||info.stage){
+    if(modal.open)modal.close();
     reset(info.view||'all');
     if(info.stage)params.stage=info.stage;
     window.scrollTo(0,0);
@@ -268,7 +296,12 @@ async function runAction(event){
         $('#filters').hidden=!$('#filters').hidden;render();return;
       case 'prev':params.page--;break;
       case 'next':params.page++;break;
-      case 'clear':reset(params.view);break;
+      case 'clear':{
+        const rule=params.watch;
+        reset(params.view);
+        if(rule)params.watch=rule;
+        break;
+      }
       case 'all':reset();break;
       default:return;
     }
@@ -281,7 +314,16 @@ async function submit(form){
   const fields=Object.fromEntries(values);
   const kind=form.dataset.kind;
   let message='设置已保存';
-  if(kind==='track'){
+  if(kind==='watch'){
+    await saveWatch(values);message='订阅已保存';
+  }else if(kind==='remove-watch'){
+    await api('subscription',{demo:params.demo,id:fields.id,action:'remove'});
+    reset('watch');message='已删除订阅，线索已保留';
+  }else if(kind==='archive'||kind==='purge'){
+    await api('trash',{...fields,action:kind});
+    message=kind==='archive'?'已移入回收站，可从数据管理恢复':'已永久删除';
+  }else if(kind==='track'){
+    if(fields.edit==='1')fields.published=new Date(fields.published).toISOString();
     await api('track',{...fields,favorite:values.has('favorite')});
     message='已保存跟进记录';
   }else if(kind==='import'){

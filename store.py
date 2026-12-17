@@ -5,6 +5,8 @@ import io
 import json
 import os
 import sqlite3
+import tempfile
+import watches
 import unicodedata
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
@@ -19,10 +21,10 @@ DB = Path(os.getenv("RADAR_DB", Path(__file__).parent / "data" / "radar.sqlite3"
 STAGES = ["待评估", "验证中", "洽谈中", "已成交", "已放弃"]
 CATEGORIES = ["公开需求", "招标采购", "开源社区", "行业资讯"]
 LEVELS = ["自动", "低", "中", "高", "待核实"]
-COLUMNS = ["title", "description", "url", "source", "published", "heat", "category"]
+COLUMNS = ["title", "description", "url", "source", "published", "heat", "category", "budget"]
 TRACK = ["favorite", "stage", "note", "follow_date", "competition", "revenue", "cost"]
-HEADER = COLUMNS + TRACK + ["score", "competition_estimate", "net", "demo"]
-LABELS = ["标题", "描述", "链接", "来源", "发布时间", "热度", "分类", "收藏", "阶段", "备注", "跟进日期", "竞争程度", "收入", "成本"]
+HEADER = COLUMNS + TRACK + ["score", "competition_estimate", "budget_estimate", "net", "demo"]
+LABELS = ["标题", "描述", "链接", "来源", "发布时间", "热度", "分类", "预算", "收藏", "阶段", "备注", "跟进日期", "竞争程度", "收入", "成本"]
 MAX_BYTES = 5_000_000
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS leads(
@@ -44,6 +46,8 @@ CREATE TABLE IF NOT EXISTS runs(
 @contextmanager
 def connect(path=DB):
     db = sqlite3.connect(path, timeout=12)
+    db.execute("PRAGMA trusted_schema=OFF")
+    db.execute("PRAGMA foreign_keys=ON")
     db.row_factory = sqlite3.Row
     try:
         with db:
@@ -56,8 +60,18 @@ def initialize(path=DB):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with connect(path) as db:
+        if db.execute("PRAGMA user_version").fetchone()[0] > 2:
+            raise ValueError("当前数据库来自较新版本，请使用对应版本")
         db.execute("PRAGMA journal_mode=WAL")
-        db.executescript(SCHEMA)
+        db.executescript(SCHEMA + watches.SCHEMA)
+        db.execute("BEGIN IMMEDIATE")
+        fields = {row["name"] for row in db.execute("PRAGMA table_info(leads)")}
+        for key, spec in (("budget","INTEGER"), ("edited","INTEGER NOT NULL DEFAULT 0"),
+                          ("archived","TEXT NOT NULL DEFAULT ''")):
+            if key not in fields:
+                db.execute(f"ALTER TABLE leads ADD COLUMN {key} {spec}")
+        db.execute("CREATE INDEX IF NOT EXISTS leads_scope ON leads(demo,archived,published)")
+        db.execute("PRAGMA user_version=2")
         if db.execute("INSERT OR IGNORE INTO settings VALUES(1,?)", (json.dumps(DEFAULT_SETTINGS),)).rowcount:
             insert(db, list(examples()), demo=True)
 
@@ -129,7 +143,7 @@ def update(db, lead_id, raw):
     if not values:
         raise ValueError("没有可保存的内容")
     sql = ",".join(f"{k}=?" for k in values)
-    if not db.execute(f"UPDATE leads SET {sql} WHERE id=?", [*values.values(), lead_id]).rowcount:
+    if not db.execute(f"UPDATE leads SET {sql} WHERE id=? AND archived=''", [*values.values(), lead_id]).rowcount:
         raise ValueError("找不到该机会")
 
 
@@ -170,7 +184,7 @@ def normalized(raw, stamp, demo):
         raise ValueError("请填写有效的 ISO 发布时间，不能晚于当前时间") from None
     row = dict(hash=fingerprint, demo=int(demo), added=stamp.isoformat(), title=title,
                source=clean(data.get("source"), 80) or "手动导入", url=url,
-               description=clean(data.get("description"), 4000), heat=heat,
+               description=clean(data.get("description"), 4000), heat=heat, budget=watches.amount_cents(data.get("budget")),
                published=published.isoformat(), **tracking(data))
     row["category"] = data.get("category") or classify(row)
     if row["category"] not in CATEGORIES:
@@ -192,8 +206,10 @@ def insert(db, rows, demo=False, *, refresh=False):
         if db.execute(sql, tuple(row.values())).rowcount:
             added += 1
         elif refresh:
-            db.execute("""UPDATE leads SET heat=:heat, description=:description, title=:title
-                          WHERE demo=:demo AND hash=:hash""", row)
+            db.execute("""UPDATE leads SET heat=:heat,
+                          description=CASE WHEN edited THEN description ELSE :description END,
+                          title=CASE WHEN edited THEN title ELSE :title END
+                          WHERE demo=:demo AND hash=:hash AND archived='' """, row)
     return dict(added=added, duplicate=len(rows) - added)
 
 
@@ -251,13 +267,19 @@ def query(db, params, paginate=True):
     min_score = int(params.get("min") or 0)
     period = params.get("period")
     view = params.get("view", "all")
-    totals = dict(count=0, high=0, fav=0, active=0, due=0, revenue=0, cost=0, won=0)
+    scope = params.get("watch") or ("active" if view == "watch" else "")
+    monitor = watches.Monitor(db, use_demo, scope)
+    totals = dict(archived=0, count=0, high=0, fav=0, active=0, due=0, revenue=0, cost=0, won=0)
     groups = {}
     stages = {s: 0 for s in STAGES}
     candidates = []
     for row in data:
         item = dict(row)
         item.pop("hash")
+        if item["archived"]:
+            totals["archived"] += 1
+            if view != "trash":
+                continue
         item.update(score(item, cfg["keywords"], stamp))
         level, reason = estimate_competition(item)
         if item["competition"] != "自动":
@@ -268,19 +290,25 @@ def query(db, params, paginate=True):
         won = item["stage"] == STAGES[3]
         due = active and bool(item["follow_date"]) and item["follow_date"] <= today
         item.update(due=due)
-        totals["count"] += 1
-        totals["high"] += item["score"] >= 70
-        totals["fav"] += item["favorite"]
-        totals["active"] += active
-        totals["due"] += due
-        totals["won"] += won
-        stages[item["stage"]] += 1
-        group = groups.setdefault(item["source"], dict(count=0, won=0, revenue=0, cost=0))
-        group["count"] += 1
-        group["won"] += won
-        for field in ("revenue", "cost"):
-            totals[field] += item[field]
-            group[field] += item[field]
+        monitor.annotate(item, stamp)
+        if not item["archived"]:
+            totals["count"] += 1
+            totals["high"] += item["score"] >= 70
+            totals["fav"] += item["favorite"]
+            totals["active"] += active
+            totals["due"] += due
+            totals["won"] += won
+            stages[item["stage"]] += 1
+            group = groups.setdefault(item["source"], dict(count=0, won=0, revenue=0, cost=0))
+            group["count"] += 1
+            group["won"] += won
+            for field in ("revenue", "cost"):
+                totals[field] += item[field]
+                group[field] += item[field]
+        if view == "trash" and not item["archived"]:
+            continue
+        if not monitor.accepts(item, str(params.get("unread","")) in ("1","True")):
+            continue
         if ((view == "fav" and not item["favorite"]) or (view == "active" and not active)
             or (view == "due" and not due) or (view == "high" and item["score"] < 70)
             or (view == "won" and not won) or (view == "paid" and not item["paid"])
@@ -306,7 +334,8 @@ def query(db, params, paginate=True):
     return dict(rows=candidates[(page - 1) * page_size:page * page_size], page=page, pages=pages,
                 matches=len(candidates), totals=totals, sources=groups, stages=stages, cfg=cfg,
                 real=real, demo=use_demo, today=today, categories=CATEGORIES, levels=LEVELS,
-                rules=RULES, feeds=SOURCE_NAMES,
+                rules=RULES, feeds=SOURCE_NAMES, subscriptions=monitor.rules,
+                monitored=monitor.unique, unread=monitor.unread,
                 runs=[dict(r) for r in db.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 12")])
 
 
@@ -322,6 +351,9 @@ def export(items, fmt):
         row = {key: item[key] for key in HEADER}
         for key in ("revenue", "cost", "net"):
             row[key] = format(Decimal(row[key]) / 100, ".2f")
+        for key in ("budget","budget_estimate"):
+            if row[key] is not None:
+                row[key] = format(Decimal(row[key]) / 100, ".2f")
         rows.append(row)
     if fmt == "json":
         return json.dumps(rows, ensure_ascii=False, indent=2)
@@ -332,3 +364,96 @@ def export(items, fmt):
     for row in rows:
         writer.writerow(csv_safe(v) if k != "net" else v for k, v in row.items())
     return output.getvalue()
+
+
+def correct(db, raw):
+    """Update an existing record without losing tracking history, ID or first seen time."""
+    lead_id = int(raw.get("id", 0))
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    old = db.execute("SELECT * FROM leads WHERE id=? AND archived=''", (lead_id,)).fetchone()
+    if not old:
+        raise ValueError("记录不存在或已移至回收站")
+    fields = {k: old[k] for k in COLUMNS}
+    if fields["budget"] is not None:
+        fields["budget"] = format(Decimal(fields["budget"])/100, ".2f")
+    fields.update({k:raw[k] for k in COLUMNS if k in raw})
+    new = normalized(fields, now(), old["demo"])
+    keys = [*COLUMNS, "hash"]
+    edited = old["edited"] or any(new[k] != old[k] for k in ("title","description"))
+    try:
+        db.execute("UPDATE leads SET " + ",".join(k+"=?" for k in keys) + ",edited=? WHERE id=?",
+                   [*(new[k] for k in keys), int(edited), lead_id])
+    except sqlite3.IntegrityError:
+        raise ValueError("修改后与另一条记录重复，请检查链接、标题及回收站") from None
+    return {"id":lead_id}
+
+
+def trash(db, raw):
+    key = int(raw.get("id",0))
+    op = raw.get("action")
+    if op == "archive":
+        changed = db.execute("UPDATE leads SET archived=? WHERE id=? AND archived=''", (now().isoformat(),key))
+    elif op == "restore":
+        changed = db.execute("UPDATE leads SET archived='' WHERE id=? AND archived<>''", (key,))
+    elif op == "purge" and raw.get("confirm") == f"删除{key}":
+        changed = db.execute("DELETE FROM leads WHERE id=? AND archived<>''", (key,))
+    else:
+        raise ValueError("请核对操作及永久删除确认文字")
+    if not changed.rowcount:
+        raise ValueError("当前记录已变化，请刷新后重试")
+    return {"ok":True}
+
+
+def brief(db, demo, watch="", limit=10):
+    if not db.in_transaction:
+        db.execute("BEGIN")
+    if str(demo) not in ("0","1"):
+        raise ValueError("请选择数据库")
+    items = query(db, {"demo":str(demo),"watch":watch}, paginate=False)
+    active = str(demo) == "1"
+    rules = watches.get_rules(db, active)
+    latest = {}
+    if not active:
+        for run in db.execute("SELECT source,stamp,error FROM runs ORDER BY id DESC"):
+            if datetime.fromisoformat(run["stamp"]).astimezone().date() == date.today():
+                latest.setdefault(run["source"],run["error"])
+    failed = [name for name,error in latest.items() if error]
+    return watches.daily(items, rules, active, watch, int(limit), failed_sources=failed)
+
+
+def snapshot(db, output):
+    """SQLite's online backup API includes WAL pages and yields a consistent database."""
+    if db.in_transaction:
+        raise ValueError("请在完成编辑后备份")
+    with connect(output) as target:
+        db.backup(target)
+        target.execute("PRAGMA journal_mode=DELETE")
+        if target.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise ValueError("备份校验失败")
+
+
+def copy_checked(source, output, *, restore=False):
+    """Publish a new backup or a migrated working copy without touching existing files."""
+    source, output = Path(source).resolve(strict=True), Path(output)
+    if output.exists():
+        raise ValueError("目标文件已存在，请指定新的路径")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        staged = Path(tmp) / "staged.sqlite3"
+        with connect(source) as db:
+            names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"leads", "settings", "runs"}.issubset(names):
+                raise ValueError("该文件缺少商机雷达数据表")
+            if db.execute("PRAGMA user_version").fetchone()[0] > 2:
+                raise ValueError("该库来自较新版本，请使用对应版本恢复")
+            snapshot(db, staged)
+        if restore:
+            initialize(staged)
+            with connect(staged) as db:
+                if db.execute("PRAGMA foreign_key_check").fetchone():
+                    raise ValueError("备份含不完整的订阅记录")
+                query(db, {"demo":"0"})
+                query(db, {"demo":"1"})
+        # link() fails atomically if the target appeared during the backup.
+        os.link(staged, output)
